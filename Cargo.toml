@@ -1,0 +1,16 @@
+[package]
+name = "vesc-profile-toggle"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+libc = "0.2.190"
+serde_json = "1.0.154"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

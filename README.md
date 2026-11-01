@@ -1,8 +1,8 @@
 # vesc-profile-toggle
 
 A seat-button profile switcher for Librescoot, packaged as an event-service
-extension. Two rules invoke a Python helper that talks to a VESC-based TUNU
-controller over SocketCAN and switches between two saved RAM-only limit
+extension. Two rules invoke a small native Rust helper that talks to a VESC-based
+TUNU controller over SocketCAN and switches between two saved RAM-only limit
 presets.
 
 > **Live motor-control interface.** A profile write changes current and speed
@@ -22,10 +22,10 @@ paths.
 | In motion | `vehicle.state == ready-to-drive` and `engine-ecu.speed >= 25` km/h | Toggles, but never to a preset whose limit is below the current speed |
 
 The example presets are `default` (52 km/h forward) and `limited` (35 km/h
-forward). `MOVING_MIN_KMH` and the preset table in `src/vesc_profile_io.py` are
-the two knobs to change; keep the in-motion threshold below the lower preset's
-cap so the switch is reachable. When an in-motion switch would command a limit
-below the current speed it is refused with a `scootui:notification` instead of a
+forward). The optional configuration file sets `moving_min_kmh` and both
+presets; keep the in-motion threshold below the lower preset's cap so the switch
+is reachable. When an in-motion switch would command a limit below the current
+speed it is refused with a `scootui:notification` instead of a
 write. A press that qualifies as neither gesture exits silently.
 
 ## Safety model
@@ -52,12 +52,14 @@ write. A press that qualifies as neither gesture exits silently.
 ## Repository layout
 
 ```
-bin/vesc-profile-toggle          executable shell entry point
-src/vesc_profile_io.py           SocketCAN transport, packet validation, readback
-src/vesc_profile_toggle.py       gesture qualification, selection, verification, notifications
+src/main.rs                     gesture qualification, selection, verification
+src/protocol.rs                 profile allowlist, packet validation, readback
+src/can.rs                      bounded SocketCAN transport
+src/runtime.rs                  direct Redis connection, state and notifications
+src/tests.rs                    native safety tests
 rules/vesc-profile-toggle.toml   event-service rules
-fixtures/                        example preset packets (tests and install)
-tests/test_profile_toggle.py     unit tests, mocked CAN and Redis
+fixtures/                       example preset packets (tests and install)
+src/vesc_profile_*.py            Python protocol tools and test comparison
 tools/probe_reads.py             read-only consecutive-readback probe
 ```
 
@@ -66,16 +68,19 @@ The deployed layout mirrors `/data/extensions` on the MDB:
 ```
 /data/extensions/vesc-profile-toggle.toml
 /data/extensions/bin/vesc-profile-toggle
-/data/extensions/bin/vesc_profile_io.py
-/data/extensions/bin/vesc_profile_toggle.py
+/data/extensions/vesc-profiles/config.json    # optional private allowlist
 /data/extensions/vesc-profiles/default.frames
 /data/extensions/vesc-profiles/limited.frames
 ```
 
 ## Requirements
 
-- Librescoot MDB: `python3`, `redis-cli`, Valkey, SocketCAN `can0`,
-  `librescoot-events.service`.
+- Librescoot MDB: ARMv7 Linux with glibc 2.34 or newer, `libgcc_s`, Valkey,
+  SocketCAN `can0`, `librescoot-events.service`. No Python or CLI subprocesses
+  are started by the native helper.
+- Build: Rust 1.88 or newer and `arm-linux-gnueabihf-gcc`.
+  Install the cross target with `rustup target add armv7-unknown-linux-gnueabihf`.
+- Python 3 is needed only for the protocol comparison tests and probe tool.
 - Event producers for `button.seatbox.press`, `vehicle`, and `engine-ecu`.
 - A TUNU controller on CAN node 70 (VESC 6.x or 7.x).
 - The installed controller application must report zero braking-current scale
@@ -83,7 +88,10 @@ The deployed layout mirrors `/data/extensions` on the MDB:
 
 ## Configure the presets
 
-Edit `PROFILES` in `src/vesc_profile_io.py`. Each entry is the 37-byte
+The built-in allowlist contains the two example presets. To use other presets,
+create `/data/extensions/vesc-profiles/config.json`, readable and writable only
+by trusted users. Its `profiles` array must contain exactly two entries with
+`name`, `label` and `values`. Each `values` array describes the 37-byte
 non-persistent setup preset as eight floats:
 
 ```
@@ -91,10 +99,29 @@ non-persistent setup preset as eight floats:
  duty_min, duty_max, watt_min, watt_max)
 ```
 
-The matching `.frames` file under `fixtures/` (and at
-`/data/extensions/vesc-profiles/`) must byte-match the declared entry;
-`load_profile` enforces this. The frame file is seven lines: six opcode-49
-fragments on CAN id `0x546` (offset byte plus payload) and one process frame on
+Example configuration:
+
+```json
+{
+  "moving_min_kmh": 25,
+  "profiles": [
+    {"name": "default", "label": "Default", "values": [1, 1, -1.9444444444444444, 14.444444444444445, 0.005, 0.95, -1500000, 1500000]},
+    {"name": "limited", "label": "35 km/h limit", "values": [1, 1, -1.9444444444444444, 9.722222222222221, 0.005, 0.95, -1500000, 1500000]}
+  ]
+}
+```
+
+Optional `uuid`, `hardware`, `major` and `minor` fields pin the controller's
+identity more narrowly. `VESC_PROFILE_UUID` overrides the configured UUID.
+`VESC_PROFILE_CONFIG` selects a different configuration file;
+`VESC_PROFILE_FRAMES`, `VESC_PROFILE_STATE_DIR`, `VESC_CAN_INTERFACE` and
+`VESC_REDIS_ADDR` override the preset directory, state directory, CAN interface
+and numeric Redis address (default `127.0.0.1:6379`).
+
+The matching `<name>.frames` file at `/data/extensions/vesc-profiles/` must
+byte-match its declared entry; the helper enforces this. The frame file is seven
+lines: six opcode-49 fragments on CAN id `0x546` (offset byte plus payload) and
+one process frame on
 `0x746` carrying the length and CRC16 of the reassembled 37-byte packet. Use a
 captured VESC Tool preset or generate the frames from the values you intend to
 allow.
@@ -106,25 +133,30 @@ event-service unit environment. Leave it unset to accept any TUNU 6.x/7.x.
 
 ```sh
 make bundle                       # runs tests, writes dist/*.tar.gz with SHA256SUMS
-scp dist/vesc-profile-toggle-*.tar.gz mdb:/tmp/
-ssh mdb 'cd /tmp && tar xzf vesc-profile-toggle-*.tar.gz && \
-  cp -a vesc-profile-toggle-*/data/extensions/. /data/extensions/ && \
-  rm -rf /data/extensions/bin/__pycache__ && \
-  systemctl restart librescoot-events.service'
+scp dist/vesc-profile-toggle-*.tar.gz mdb:/data/
+# Extract the selected bundle in /data and review its presets before installing.
+# Stop librescoot-events before replacing the binary, then start it again.
+# Preserve any installed private config.json and its matching preset files.
 ```
 
-`rules/*.toml` changes require an event-service restart. The helper scripts are
-started fresh by each `exec`, so script-only changes need no restart.
+`rules/*.toml` changes require an event-service restart. Bundles install the
+compiled ARM32 binary directly at `/data/extensions/bin/vesc-profile-toggle`.
+No additional daemon is needed. `--version` prints the native version;
+`--check` validates the configuration and both frame files without Redis or
+CAN access.
 
 ## Verify
 
 ```sh
-python3 -m unittest discover -s tests -v          # no hardware needed
+make test                                        # no hardware needed
+make build-host
+VESC_PROFILE_FRAMES=fixtures target/release/vesc-profile-toggle --check
 ```
 
 On the MDB:
 
 ```sh
+/data/extensions/bin/vesc-profile-toggle --check
 redis-cli --raw HGETALL extensions                # expect rules 2, failed 0
 journalctl -t vesc-profile-toggle -n 20           # helper outcomes
 ```

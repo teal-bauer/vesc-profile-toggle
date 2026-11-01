@@ -1,23 +1,27 @@
 PYTHON ?= python3
-NAME   := vesc-profile-toggle
-VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+CARGO ?= cargo
+NAME := vesc-profile-toggle
+TARGET ?= armv7-unknown-linux-gnueabihf
+ARM_LINKER ?= arm-linux-gnueabihf-gcc
+VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BUNDLE := dist/$(NAME)-$(VERSION)
 ARTIFACT := dist/$(NAME)-$(VERSION).tar.gz
 
-.PHONY: test bundle clean
+.PHONY: build build-host test bundle clean
+
+build:
+	CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=$(ARM_LINKER) $(CARGO) build --locked --release --target $(TARGET)
+
+build-host:
+	$(CARGO) build --locked --release
 
 test:
+	$(CARGO) test --locked
 	$(PYTHON) -m unittest discover -s tests -v
 
-# Whatever lands under data/ is the exact /data/extensions layout used on the
-# MDB. The example preset packets are replaced at install time with the
-# controller's own presets.
-bundle: test
-	rm -rf $(BUNDLE) $(ARTIFACT)
+bundle: test build
 	mkdir -p $(BUNDLE)/data/extensions/bin $(BUNDLE)/data/extensions/vesc-profiles
-	install -m 755 bin/vesc-profile-toggle $(BUNDLE)/data/extensions/bin/vesc-profile-toggle
-	install -m 700 src/vesc_profile_io.py $(BUNDLE)/data/extensions/bin/vesc_profile_io.py
-	install -m 700 src/vesc_profile_toggle.py $(BUNDLE)/data/extensions/bin/vesc_profile_toggle.py
+	install -m 755 target/$(TARGET)/release/$(NAME) $(BUNDLE)/data/extensions/bin/$(NAME)
 	install -m 644 rules/vesc-profile-toggle.toml $(BUNDLE)/data/extensions/vesc-profile-toggle.toml
 	install -m 600 fixtures/default.frames $(BUNDLE)/data/extensions/vesc-profiles/default.frames
 	install -m 600 fixtures/limited.frames $(BUNDLE)/data/extensions/vesc-profiles/limited.frames
@@ -27,4 +31,4 @@ bundle: test
 	@echo "built $(ARTIFACT)"
 
 clean:
-	rm -rf dist
+	$(CARGO) clean
