@@ -33,7 +33,10 @@ write. A press that qualifies as neither gesture exits silently.
 - The helper identifies the controller before any read. VESC 6.x and 7.x TUNU
   hardware are accepted; a UUID is pinned only when `VESC_PROFILE_UUID` is set.
 - It requires the expected geometry (48 poles, gear 1, wheel 0.416 m) and
-  refuses to write when the preset readback is not one of the saved presets.
+  identifies the active preset from the live limits. If both presets share a
+  reverse speed or positive power cap, a looser live cap is accepted on input:
+  the switch restores the stricter saved value. A tighter live cap still blocks
+  the switch. Post-write verification requires the exact configured caps.
 - A second readback before the write detects an intervening preset change. Only
   the preset fields the packet overwrites are compared. The controller
   recalculates its standstill braking scale and the battery may push

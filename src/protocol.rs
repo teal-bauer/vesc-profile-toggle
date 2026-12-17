@@ -164,6 +164,20 @@ impl Config {
         Ok(())
     }
 
+    // A controller restart can restore looser reverse and watt limits. Only
+    // normalize shared caps that the selected preset will tighten, never lift.
+    pub fn identify_current(&self, l: &Limits) -> Option<usize> {
+        let mut current = *l;
+        let [a, b] = &self.profiles;
+        if a.values[2] == b.values[2] && l[13] < a.values[2] {
+            current[13] = a.values[2];
+        }
+        if a.values[7] == b.values[7] && l[7] > a.values[7] {
+            current[7] = a.values[7];
+        }
+        self.classify(&current)
+    }
+
     pub fn classify(&self, l: &Limits) -> Option<usize> {
         if l[10] != 48. || !(0. ..=1.).contains(&l[0]) || !close(l[11], 1.) || !close(l[12], 0.416)
         {

@@ -168,6 +168,26 @@ fn toggles_both_directions_and_preserves_scale() {
     }
 }
 #[test]
+fn identifies_looser_shared_caps_but_requires_exact_writeback() {
+    let mut config = Config::default();
+    for p in &mut config.profiles {
+        p.values[2] = -5. / 3.6;
+        p.values[7] = 15_000.;
+    }
+    for i in 0..2 {
+        let mut live = limits(i, 0.);
+        assert_eq!(config.identify_current(&live), Some(i));
+        assert_eq!(config.classify(&live), None);
+        live[7] = 15_000.;
+        assert_eq!(config.identify_current(&live), Some(i));
+        live[7] = 7_500.;
+        assert_eq!(config.identify_current(&live), None);
+    }
+    config.profiles[1].values[2] = -4. / 3.6;
+    assert_eq!(config.identify_current(&limits(0, 0.)), None);
+}
+
+#[test]
 fn refuses_unknown_or_changed_limits_and_geometry() {
     for field in CONFIG_KEYS.into_iter().chain([10, 11, 12]) {
         let mut changed = limits(0, 0.);

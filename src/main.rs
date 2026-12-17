@@ -44,7 +44,7 @@ fn execute(
         let identity = session.identify(config)?;
         stage = "initial readback";
         let initial = session.read_limits()?;
-        let current = config.classify(&initial);
+        let current = config.identify_current(&initial);
         let label = current
             .map(|i| config.profiles[i].label.as_str())
             .unwrap_or("unrecognized limits");
@@ -79,7 +79,7 @@ fn execute(
             runtime.log(&format!("ECU fields moved between reads: {changed:?}"));
         }
         if CONFIG_KEYS.iter().any(|&i| !close(initial[i], latest[i]))
-            || config.classify(&latest) != Some(current)
+            || config.identify_current(&latest) != Some(current)
         {
             runtime.save("unknown", stamp)?;
             return fail("ECU preset changed during operation; no write attempted");
